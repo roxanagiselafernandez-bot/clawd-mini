@@ -1,0 +1,13 @@
+{
+  "name": "clawd-mini",
+  "owner": {
+    "name": "roxanagiselafernandez-bot"
+  },
+  "plugins": [
+    {
+      "name": "clawd-mini",
+      "source": "./",
+      "description": "Clawd, mascota pixel que muestra cómo va Claude en la sesión: arriba del chat y flotando en el escritorio"
+    }
+  ]
+}

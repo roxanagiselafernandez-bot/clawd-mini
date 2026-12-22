@@ -1,0 +1,11 @@
+{
+  "name": "clawd-mini",
+  "version": "0.2.0",
+  "description": "Clawd, mascota pixel que muestra cómo va Claude en la sesión: arriba del chat y flotando en el escritorio",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "roxanagiselafernandez-bot"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/roxanagiselafernandez-bot/clawd-mini"
+}
