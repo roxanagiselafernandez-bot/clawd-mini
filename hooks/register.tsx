@@ -135,30 +135,38 @@ function picture(rows: string[]) {
 
 type Api = EngineInterface
 
+// One state file per session, so parallel sessions never overwrite each other.
+// The path stays fixed while the module lives: the open window is reading it.
+let statePath = ''
+let written = ''
+async function stateFile($: Api): Promise<string> {
+  statePath ||= `${$.plugin.root}/state-${await $.session.id()}.json`
+  return statePath
+}
+
 // The floating window (Windows only) lives as long as this module. The window
-// is single-instance, so opening it again is harmless.
-async function openWindow($: Api, exe: string, statePath: string): Promise<string> {
+// is single-instance: the first session to open it keeps it, until another one
+// takes it over with /clawd-pet.
+async function openWindow($: Api, take: boolean): Promise<string> {
+  const argv = [`${$.plugin.root}/bin/clawd-float.exe`, await stateFile($)]
+  if (take) argv.push('--take')
   const os = await $.session.machine().catch(() => undefined)
   if (os && !/windows/i.test(os.sysname)) return 'Clawd flotante solo en Windows.'
   void (async () => {
-    for await (const piece of $.process.spawn({ argv: [exe, statePath] })) {
+    for await (const piece of $.process.spawn({ argv })) {
       if (piece.stream === 'stderr') $.ui.log(`clawd: ${piece.text}`, { to: 'debug' })
     }
   })().catch(err => $.ui.log(`clawd: no arrancó la ventana (${String(err)})`, { to: 'debug' }))
-  return 'Clawd activado.'
+  return 'Clawd activado en esta sesión.'
 }
 
 export const register: Register = on => {
   on('command.run', { command: 'clawd-pet' }, async $ => {
-    const text = await openWindow($, `${$.plugin.root}/bin/clawd-float.exe`, `${$.plugin.root}/state.json`)
-    return { text }
+    return { text: await openWindow($, true) }
   })
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    const statePath = `${$.plugin.root}/state.json`
-    const exe = `${$.plugin.root}/bin/clawd-float.exe`
-    let written = ''
 
     $.clock.every(TICK_MS, () => {
       void (async () => {
@@ -169,7 +177,7 @@ export const register: Register = on => {
         const json = JSON.stringify({ mood: v.mood, sleepy: v.sleepy, line: v.line, detail: v.detail })
         if (json === written) return
         written = json
-        await $.fs.write(statePath, json)
+        await $.fs.write(await stateFile($), json)
       })().catch(() => undefined)
     })
 
@@ -179,8 +187,14 @@ export const register: Register = on => {
       aliases: ['clawd'],
     }).catch(() => undefined)
 
-    await openWindow($, exe, statePath)
+    await openWindow($, false)
     return started
+  })
+
+  on('session.end', async ($, e, next) => {
+    written = ''
+    if (statePath) await $.fs.remove(statePath).catch(() => undefined)
+    return next(e)
   })
 
   on('session.state', async ($, e, next) => {

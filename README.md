@@ -36,6 +36,10 @@ claude plugin install clawd-mini --marketplace roxanagiselafernandez-bot/clawd-m
 
 En la app de escritorio, donde `/plugin` no corre: tocá **+** al lado del cuadro de chat, después **Plugins**, **Add marketplace** con `roxanagiselafernandez-bot/clawd-mini`, y **Add plugin**.
 
+## Varias sesiones
+
+Hay una sola ventana flotante y muestra una sola sesión: la primera que la abrió. Para pasarla a otra conversación, escribí `/clawd-pet` (o `/clawd`) ahí. No le manda nada a Claude.
+
 ## Consumo
 
 La ventana flotante es un ejecutable nativo en Rust (`bin/clawd-float.exe`, ~150 KB, solo Win32, sin dependencias en tiempo de ejecución):

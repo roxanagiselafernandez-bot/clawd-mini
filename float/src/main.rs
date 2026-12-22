@@ -389,6 +389,27 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32
     with_app(|app| app.refresh_visibility());
 }
 
+/// Becomes the only Clawd. With `take`, asks the one already open to close and
+/// waits up to 3 s for it; otherwise an open one wins.
+unsafe fn claim(mutex: &[u16], class: &[u16], take: bool) -> bool {
+    for _ in 0..60 {
+        let handle = CreateMutexW(null(), 1, mutex.as_ptr());
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return true;
+        }
+        CloseHandle(handle);
+        if !take {
+            return false;
+        }
+        let open = FindWindowW(class.as_ptr(), null());
+        if !open.is_null() {
+            PostMessageW(open, WM_CLOSE, 0, 0);
+        }
+        Sleep(50);
+    }
+    false
+}
+
 fn main() {
     let state = std::env::args().nth(1).unwrap_or_else(|| "state.json".into());
     let dir = std::path::Path::new(&state).parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -397,15 +418,15 @@ fn main() {
     unsafe {
         let test = std::env::args().any(|a| a == "--test");
         let name = if test { "Local\\ClawdMiniFloatTest" } else { "Local\\ClawdMiniFloat" };
-        CreateMutexW(null(), 1, wide(name).as_ptr());
-        if GetLastError() == ERROR_ALREADY_EXISTS {
+        let class = wide(if test { "ClawdFloatTest" } else { "ClawdFloat" });
+        let take = std::env::args().any(|a| a == "--take");
+        if !claim(&wide(name), &class, take) {
             return;
         }
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let k = GetDpiForSystem() as f32 / 96.0;
 
         let instance = GetModuleHandleW(null());
-        let class = wide("ClawdFloat");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance,
