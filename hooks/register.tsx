@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { ClawdState, Mood } from '../types'
 import { frame, toRgba } from './sprite'
@@ -133,7 +133,27 @@ function picture(rows: string[]) {
   return pic
 }
 
+type Api = EngineInterface
+
+// The floating window (Windows only) lives as long as this module. The window
+// is single-instance, so opening it again is harmless.
+async function openWindow($: Api, exe: string, statePath: string): Promise<string> {
+  const os = await $.session.machine().catch(() => undefined)
+  if (os && !/windows/i.test(os.sysname)) return 'Clawd flotante solo en Windows.'
+  void (async () => {
+    for await (const piece of $.process.spawn({ argv: [exe, statePath] })) {
+      if (piece.stream === 'stderr') $.ui.log(`clawd: ${piece.text}`, { to: 'debug' })
+    }
+  })().catch(err => $.ui.log(`clawd: no arrancó la ventana (${String(err)})`, { to: 'debug' }))
+  return 'Clawd activado.'
+}
+
 export const register: Register = on => {
+  on('command.run', { command: 'clawd-pet' }, async $ => {
+    const text = await openWindow($, `${$.plugin.root}/bin/clawd-float.exe`, `${$.plugin.root}/state.json`)
+    return { text }
+  })
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     const statePath = `${$.plugin.root}/state.json`
@@ -153,15 +173,13 @@ export const register: Register = on => {
       })().catch(() => undefined)
     })
 
-    // The floating window (Windows only) lives as long as this module.
-    const os = await $.session.machine().catch(() => undefined)
-    if (os && !/windows/i.test(os.sysname)) return started
-    void (async () => {
-      for await (const piece of $.process.spawn({ argv: [exe, statePath] })) {
-        if (piece.stream === 'stderr') $.ui.log(`clawd: ${piece.text}`, { to: 'debug' })
-      }
-    })().catch(err => $.ui.log(`clawd: no arrancó la ventana (${String(err)})`, { to: 'debug' }))
+    await $.command.register({
+      name: 'clawd-pet',
+      description: 'Clawd pet: activa la mascota flotante en esta sesión',
+      aliases: ['clawd'],
+    }).catch(() => undefined)
 
+    await openWindow($, exe, statePath)
     return started
   })
 
@@ -243,4 +261,5 @@ export const register: Register = on => {
     )
   })
 }
+
 
