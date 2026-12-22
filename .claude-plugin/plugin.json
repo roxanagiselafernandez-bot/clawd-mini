@@ -7,5 +7,6 @@
     "name": "roxanagiselafernandez-bot"
   },
   "license": "MIT",
-  "repository": "https://github.com/roxanagiselafernandez-bot/clawd-mini"
+  "repository": "https://github.com/roxanagiselafernandez-bot/clawd-mini",
+  "icon": "./.claude-plugin/icon.png"
 }
