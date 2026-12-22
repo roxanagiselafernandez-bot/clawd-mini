@@ -8,7 +8,7 @@
 
 mod sprite;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -21,6 +21,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Accessibility::*;
 use windows_sys::Win32::UI::HiDpi::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const TICK_MS: u32 = 380;
@@ -61,6 +62,8 @@ struct App {
 }
 
 thread_local! {
+    /// Where inside the window the mouse took hold, while it is being dragged.
+    static DRAG: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
@@ -395,6 +398,31 @@ fn pill(buf: &mut [u32], w: i32, x0: i32, y0: i32, pw: i32, ph: i32, radius: i32
     }
 }
 
+/// Moves a window origin so that at least `keep` pixels of it stay inside the
+/// desktop (all monitors): Clawd can go off the edge, never out of reach.
+fn keep_reachable(left: i32, top: i32, w: i32, h: i32, keep: i32) -> (i32, i32) {
+    let (vx, vy, vw, vh) = unsafe {
+        (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
+         GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN))
+    };
+    let (keep_x, keep_y) = (keep.min(w), keep.min(h));
+    (left.clamp(vx + keep_x - w, vx + vw - keep_x), top.clamp(vy + keep_y - h, vy + vh - keep_y))
+}
+
+/// Drags by hand, without Windows' own move loop, which stops a window at
+/// the screen edges.
+fn drag_to(hwnd: HWND, client_x: i32, client_y: i32) {
+    let Some((ox, oy)) = DRAG.with(|d| d.get()) else { return };
+    let mut keep = 0;
+    with_app(|app| keep = app.px(50.0));
+    unsafe {
+        let mut r: RECT = zeroed();
+        GetWindowRect(hwnd, &mut r);
+        let (x, y) = keep_reachable(r.left + client_x - ox, r.top + client_y - oy, r.right - r.left, r.bottom - r.top, keep);
+        SetWindowPos(hwnd, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 fn show_menu(hwnd: HWND) {
     let mut always = false;
     with_app(|app| always = app.always);
@@ -425,8 +453,29 @@ fn show_menu(hwnd: HWND) {
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        // The whole window is a handle: Windows drags it for us.
-        WM_NCHITTEST => HTCAPTION as LRESULT,
+        // The whole window is a handle: dragged by hand, see `drag_to`.
+        WM_LBUTTONDOWN => {
+            DRAG.with(|d| d.set(Some((lp as i16 as i32, (lp >> 16) as i16 as i32))));
+            SetCapture(hwnd);
+            0
+        }
+        WM_MOUSEMOVE => {
+            if wp & 1 != 0 {
+                drag_to(hwnd, lp as i16 as i32, (lp >> 16) as i16 as i32);
+            }
+            0
+        }
+        WM_LBUTTONUP => {
+            if DRAG.with(|d| d.take()).is_some() {
+                ReleaseCapture();
+                with_app(|app| app.save_pos());
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            DRAG.with(|d| d.set(None));
+            0
+        }
         WM_TIMER => {
             with_app(|app| {
                 app.t = app.t.wrapping_add(1);
@@ -438,15 +487,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             });
             0
         }
-        WM_EXITSIZEMOVE => {
-            with_app(|app| app.save_pos());
-            0
-        }
-        WM_NCRBUTTONUP => {
+        WM_RBUTTONUP => {
             show_menu(hwnd);
             0
         }
-        WM_CONTEXTMENU | WM_NCRBUTTONDOWN => 0,
+        WM_CONTEXTMENU | WM_RBUTTONDOWN => 0,
         WM_DESTROY => {
             PostQuitMessage(0);
             0
@@ -513,8 +558,9 @@ fn main() {
             }
         }
 
+        let (left, top) = keep_reachable(cx - 90, top, 180, 200, (50.0 * k) as i32);
         let ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        let hwnd = CreateWindowExW(ex, class.as_ptr(), wide("Clawd").as_ptr(), WS_POPUP, cx - 90, top, 180, 200,
+        let hwnd = CreateWindowExW(ex, class.as_ptr(), wide("Clawd").as_ptr(), WS_POPUP, left, top, 180, 200,
             null_mut(), null_mut(), instance, null());
         if hwnd.is_null() {
             return;
