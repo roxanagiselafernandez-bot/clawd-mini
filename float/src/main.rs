@@ -27,6 +27,8 @@ const TICK_MS: u32 = 380;
 const MENU_ALWAYS: usize = 1;
 const MENU_CLOSE: usize = 2;
 const BUBBLE: u32 = 0xFF20_1E1C;
+const LABEL: u32 = 0xFFD9_7757;
+const NAME_EVERY: u32 = 8;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -36,6 +38,10 @@ struct App {
     hwnd: HWND,
     state_path: Vec<u16>,
     pos_path: String,
+    id: String,
+    sessions_dir: std::path::PathBuf,
+    name_file: Option<std::path::PathBuf>,
+    name: Vec<u16>,
     mood: Mood,
     sleepy: bool,
     text: Vec<u16>,
@@ -144,6 +150,40 @@ impl App {
         self.text = text.encode_utf16().collect();
     }
 
+    /// The session's name, read from the file Claude keeps for it. Looks again
+    /// for the file only when the last one is gone.
+    fn refresh_name(&mut self) {
+        if self.id.is_empty() {
+            return;
+        }
+        let needle = format!("\"sessionId\":\"{}\"", self.id);
+        let read = |p: &std::path::Path| -> Option<String> {
+            let text = std::fs::read_to_string(p).ok()?;
+            if !text.contains(&needle) {
+                return None;
+            }
+            field(&text, "name")
+        };
+        let mut found = self.name_file.as_deref().and_then(read);
+        if found.is_none() {
+            self.name_file = None;
+            if let Ok(dir) = std::fs::read_dir(&self.sessions_dir) {
+                for entry in dir.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                        continue;
+                    }
+                    if let Some(n) = read(&path) {
+                        self.name_file = Some(path);
+                        found = Some(n);
+                        break;
+                    }
+                }
+            }
+        }
+        self.name = found.unwrap_or_default().encode_utf16().collect();
+    }
+
     // ---- drawing ----------------------------------------------------------
 
     fn px(&self, v: f32) -> i32 {
@@ -190,8 +230,20 @@ impl App {
             DrawTextW(self.mem_dc, self.text.as_ptr(), self.text.len() as i32, &mut r, flags | DT_CALCRECT);
             let (tw, th) = (r.right, r.bottom);
             let (bub_w, bub_h) = (tw + 2 * pad_x, th + 2 * pad_y);
-            let w = sw.max(bub_w) + 2;
-            let h = sh + gap + bub_h;
+
+            // The session's name sits above Clawd, on one line.
+            let nflags = DT_CENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+            let mut nr = RECT { left: 0, top: 0, right: self.px(170.0), bottom: 0 };
+            let named = !self.name.is_empty();
+            if named {
+                DrawTextW(self.mem_dc, self.name.as_ptr(), self.name.len() as i32, &mut nr, nflags | DT_CALCRECT);
+            }
+            let (nw, nh) = if named { (nr.right.min(self.px(170.0)), nr.bottom) } else { (0, 0) };
+            let (lab_w, lab_h) = if named { (nw + 2 * pad_x, nh + 2 * pad_y) } else { (0, 0) };
+            let top = if named { lab_h + gap } else { 0 };
+
+            let w = sw.max(bub_w).max(lab_w) + 2;
+            let h = top + sh + gap + bub_h;
             self.ensure_dib(w, h);
             if self.bits.is_null() {
                 return;
@@ -206,37 +258,32 @@ impl App {
                     let Some(rgb) = sprite::color(c) else { continue };
                     let argb = 0xFF00_0000 | rgb;
                     for j in 0..s {
-                        let base = ((y as i32 * s + j) * w + ox + x as i32 * s) as usize;
+                        let base = ((top + y as i32 * s + j) * w + ox + x as i32 * s) as usize;
                         buf[base..base + s as usize].fill(argb);
                     }
                 }
             }
 
-            let (bx, by) = ((w - bub_w) / 2, sh + gap);
-            let inside = |x: i32, y: i32| -> bool {
-                let cx = if x < radius { radius - x } else if x >= bub_w - radius { x - (bub_w - radius - 1) } else { 0 };
-                let cy = if y < radius { radius - y } else if y >= bub_h - radius { y - (bub_h - radius - 1) } else { 0 };
-                cx * cx + cy * cy <= radius * radius
-            };
-            for y in 0..bub_h {
-                for x in 0..bub_w {
-                    if inside(x, y) {
-                        buf[((by + y) * w + bx + x) as usize] = BUBBLE;
-                    }
-                }
+            let (bx, by) = ((w - bub_w) / 2, top + sh + gap);
+            let (lx, ly) = ((w - lab_w) / 2, 0);
+            pill(buf, w, bx, by, bub_w, bub_h, radius, Some(BUBBLE));
+            if named {
+                pill(buf, w, lx, ly, lab_w, lab_h, radius, Some(LABEL));
             }
             SetBkMode(self.mem_dc, TRANSPARENT as _);
             SetTextColor(self.mem_dc, 0x00FF_FFFF);
             let mut tr = RECT { left: bx + pad_x, top: by + pad_y, right: bx + pad_x + tw, bottom: by + pad_y + th };
             DrawTextW(self.mem_dc, self.text.as_ptr(), self.text.len() as i32, &mut tr, flags);
+            if named {
+                SetTextColor(self.mem_dc, 0x001C_1E20);
+                let mut lr = RECT { left: lx + pad_x, top: ly + pad_y, right: lx + pad_x + nw, bottom: ly + pad_y + nh };
+                DrawTextW(self.mem_dc, self.name.as_ptr(), self.name.len() as i32, &mut lr, nflags);
+            }
             GdiFlush();
-            // GDI leaves alpha at 0 where it drew: the bubble is opaque.
-            for y in 0..bub_h {
-                for x in 0..bub_w {
-                    if inside(x, y) {
-                        buf[((by + y) * w + bx + x) as usize] |= 0xFF00_0000;
-                    }
-                }
+            // GDI leaves alpha at 0 where it drew: the pills are opaque.
+            pill(buf, w, bx, by, bub_w, bub_h, radius, None);
+            if named {
+                pill(buf, w, lx, ly, lab_w, lab_h, radius, None);
             }
 
             let mut cur: RECT = zeroed();
@@ -305,6 +352,7 @@ impl App {
         self.visible = show;
         unsafe {
             if show {
+                self.refresh_name();
                 self.reload();
                 self.render();
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
@@ -327,6 +375,25 @@ impl App {
 }
 
 // ---- window -----------------------------------------------------------------
+
+/// A rounded rectangle. With a color it paints it; without, it only makes
+/// what is already there opaque.
+fn pill(buf: &mut [u32], w: i32, x0: i32, y0: i32, pw: i32, ph: i32, radius: i32, color: Option<u32>) {
+    for y in 0..ph {
+        let cy = if y < radius { radius - y } else if y >= ph - radius { y - (ph - radius - 1) } else { 0 };
+        for x in 0..pw {
+            let cx = if x < radius { radius - x } else if x >= pw - radius { x - (pw - radius - 1) } else { 0 };
+            if cx * cx + cy * cy > radius * radius {
+                continue;
+            }
+            let at = ((y0 + y) * w + x0 + x) as usize;
+            match color {
+                Some(c) => buf[at] = c,
+                None => buf[at] |= 0xFF00_0000,
+            }
+        }
+    }
+}
 
 fn show_menu(hwnd: HWND) {
     let mut always = false;
@@ -363,6 +430,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_TIMER => {
             with_app(|app| {
                 app.t = app.t.wrapping_add(1);
+                if app.t % NAME_EVERY == 0 {
+                    app.refresh_name();
+                }
                 app.reload();
                 app.render();
             });
@@ -389,40 +459,27 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32
     with_app(|app| app.refresh_visibility());
 }
 
-/// Becomes the only Clawd. With `take`, asks the one already open to close and
-/// waits up to 3 s for it; otherwise an open one wins.
-unsafe fn claim(mutex: &[u16], class: &[u16], take: bool) -> bool {
-    for _ in 0..60 {
-        let handle = CreateMutexW(null(), 1, mutex.as_ptr());
-        if GetLastError() != ERROR_ALREADY_EXISTS {
-            return true;
-        }
-        CloseHandle(handle);
-        if !take {
-            return false;
-        }
-        let open = FindWindowW(class.as_ptr(), null());
-        if !open.is_null() {
-            PostMessageW(open, WM_CLOSE, 0, 0);
-        }
-        Sleep(50);
-    }
-    false
-}
-
 fn main() {
-    let state = std::env::args().nth(1).unwrap_or_else(|| "state.json".into());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let state = args.first().filter(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| "state.json".into());
+    let id = args.iter().position(|a| a == "--id").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
     let dir = std::path::Path::new(&state).parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let pos_path = dir.join("pos.json").to_string_lossy().into_owned();
+    let pos_name = if id.is_empty() { "pos.json".to_string() } else { format!("pos-{id}.json") };
+    let pos_path = dir.join(pos_name).to_string_lossy().into_owned();
+    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("USERPROFILE").map(|h| std::path::Path::new(&h).join(".claude")))
+        .unwrap_or_default();
 
     unsafe {
-        let test = std::env::args().any(|a| a == "--test");
-        let name = if test { "Local\\ClawdMiniFloatTest" } else { "Local\\ClawdMiniFloat" };
-        let class = wide(if test { "ClawdFloatTest" } else { "ClawdFloat" });
-        let take = std::env::args().any(|a| a == "--take");
-        if !claim(&wide(name), &class, take) {
+        // One window per session: the lock is the session's id.
+        let test = args.iter().any(|a| a == "--test");
+        let name = format!("Local\\ClawdMiniFloat{}-{id}", if test { "Test" } else { "" });
+        CreateMutexW(null(), 1, wide(&name).as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
+        let class = wide("ClawdFloat");
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let k = GetDpiForSystem() as f32 / 96.0;
 
@@ -438,7 +495,17 @@ fn main() {
 
         let mut work: RECT = zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut _ as *mut c_void, 0);
-        let (mut cx, mut top) = (work.right - (130.0 * k) as i32, work.bottom - (260.0 * k) as i32);
+        // Each open Clawd starts a little further left, so they do not stack.
+        let mut open = 0;
+        let mut prev: HWND = null_mut();
+        loop {
+            prev = FindWindowExW(null_mut(), prev, class.as_ptr(), null());
+            if prev.is_null() {
+                break;
+            }
+            open += 1;
+        }
+        let (mut cx, mut top) = (work.right - ((130 + 200 * open) as f32 * k) as i32, work.bottom - (260.0 * k) as i32);
         if let Ok(saved) = std::fs::read_to_string(&pos_path) {
             let nums: Vec<i32> = saved.split_whitespace().filter_map(|n| n.parse().ok()).collect();
             if let [x, y] = nums[..] {
@@ -461,12 +528,16 @@ fn main() {
             hwnd,
             state_path: wide(&state),
             pos_path,
+            id,
+            sessions_dir: config.join("sessions"),
+            name_file: None,
+            name: Vec::new(),
             mood: Mood::Idle,
             sleepy: false,
             text: "Acá estoy".encode_utf16().collect(),
             stamp: 0,
             t: 0,
-            always: std::env::args().any(|a| a == "--always"),
+            always: args.iter().any(|a| a == "--always"),
             visible: false,
             k,
             mem_dc: CreateCompatibleDC(null_mut()),

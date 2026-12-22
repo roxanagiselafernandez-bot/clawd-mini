@@ -38,7 +38,7 @@ En la app de escritorio, donde `/plugin` no corre: tocá **+** al lado del cuadr
 
 ## Varias sesiones
 
-Hay una sola ventana flotante y muestra una sola sesión: la primera que la abrió. Para pasarla a otra conversación, escribí `/clawd-pet` (o `/clawd`) ahí. No le manda nada a Claude.
+Cada sesión tiene su propio Clawd, con el nombre de la sesión arriba. Si lo cerraste, escribí `/clawd-pet` (o `/clawd`) en esa conversación para volver a abrirlo. No le manda nada a Claude.
 
 ## Consumo
 

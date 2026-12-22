@@ -145,11 +145,10 @@ async function stateFile($: Api): Promise<string> {
 }
 
 // The floating window (Windows only) lives as long as this module. The window
-// is single-instance: the first session to open it keeps it, until another one
-// takes it over with /clawd-pet.
-async function openWindow($: Api, take: boolean): Promise<string> {
-  const argv = [`${$.plugin.root}/bin/clawd-float.exe`, await stateFile($)]
-  if (take) argv.push('--take')
+// is one per session, with the session's name above it: opening it again in the
+// same session does nothing.
+async function openWindow($: Api): Promise<string> {
+  const argv = [`${$.plugin.root}/bin/clawd-float.exe`, await stateFile($), '--id', await $.session.id()]
   const os = await $.session.machine().catch(() => undefined)
   if (os && !/windows/i.test(os.sysname)) return 'Clawd flotante solo en Windows.'
   void (async () => {
@@ -162,7 +161,7 @@ async function openWindow($: Api, take: boolean): Promise<string> {
 
 export const register: Register = on => {
   on('command.run', { command: 'clawd-pet' }, async $ => {
-    return { text: await openWindow($, true) }
+    return { text: await openWindow($) }
   })
 
   on('session.start', async ($, e, next) => {
@@ -187,13 +186,16 @@ export const register: Register = on => {
       aliases: ['clawd'],
     }).catch(() => undefined)
 
-    await openWindow($, false)
+    await openWindow($)
     return started
   })
 
   on('session.end', async ($, e, next) => {
     written = ''
-    if (statePath) await $.fs.remove(statePath).catch(() => undefined)
+    if (statePath) {
+      await $.fs.remove(statePath).catch(() => undefined)
+      await $.fs.remove(statePath.replace('state-', 'pos-')).catch(() => undefined)
+    }
     return next(e)
   })
 

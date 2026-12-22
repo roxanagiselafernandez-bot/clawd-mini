@@ -1,5 +1,5 @@
 state*.json
-pos.json
+pos*.json
 float/target/
 .claude-plugin/types/
 .metrics/
